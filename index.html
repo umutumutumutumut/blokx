@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Blokx - Optimized</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #87CEEB; font-family: sans-serif; }
+        canvas { display: block; }
+        .menu-button:hover { transform: scale(1.05); filter: brightness(1.2); }
+        #start-screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 100; color: white; }
+        #coords { position: absolute; top: 10px; right: 10px; color: white; font-family: monospace; background: rgba(0,0,0,0.5); padding: 10px; pointer-events: none; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 20px; height: 20px; margin: -10px 0 0 -10px; pointer-events: none; display: flex; align-items: center; justify-content: center; }
+    </style>
+</head>
+<body>
+    <div id="start-screen">
+        <h1 style="font-size: 64px; margin-bottom: 20px; text-shadow: 4px 4px #4a8c31;">BLOKX</h1>
+        <p style="margin-bottom: 40px; color: #aaa;">Sonsuz ve Akıcı Sandbox</p>
+        <div style="display: flex; gap: 20px;">
+            <button class="menu-button" id="survival-button" style="padding: 15px 40px; font-size: 20px; background: #4a8c31; color: white; border: none; border-radius: 5px; cursor: pointer;">Survival</button>
+            <button class="menu-button" id="creative-button" style="padding: 15px 40px; font-size: 20px; background: #316c8c; color: white; border: none; border-radius: 5px; cursor: pointer;">Creative</button>
+        </div>
+        <div style="margin-top: 40px; font-size: 14px; color: #888; text-align: center;">WASD: Hareket | Space: Zıpla | Sol Tık: Kır | Sağ Tık: Koy</div>
+    </div>
+    <div id="coords">X: 0.00 Y: 0.00 Z: 0.00</div>
+    <div id="crosshair">
+        <div style="width: 2px; height: 100%; background: rgba(255,255,255,0.8); position: absolute;"></div>
+        <div style="width: 100%; height: 2px; background: rgba(255,255,255,0.8); position: absolute;"></div>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7); scene.add(ambientLight);
+        const sun = new THREE.DirectionalLight(0xffffff, 0.8); sun.position.set(5, 10, 7.5); scene.add(sun);
+
+        const loader = new THREE.TextureLoader();
+        const loadTex = (n) => { const t = loader.load(`textures/${n}.png`); t.magFilter = t.minFilter = THREE.NearestFilter; return t; };
+        const tex = { 
+            top: loadTex('grass_top'), side: loadTex('grass_side'), bot: loadTex('grass_bottom'),
+            dirt: loadTex('dirt'), stone: loadTex('stone'), neth: loadTex('netherite')
+        };
+
+        const mat = {
+            grass: [new THREE.MeshLambertMaterial({map:tex.side}), new THREE.MeshLambertMaterial({map:tex.side}), new THREE.MeshLambertMaterial({map:tex.top}), new THREE.MeshLambertMaterial({map:tex.bot}), new THREE.MeshLambertMaterial({map:tex.side}), new THREE.MeshLambertMaterial({map:tex.side})],
+            dirt: new THREE.MeshLambertMaterial({map:tex.dirt}),
+            stone: new THREE.MeshLambertMaterial({map:tex.stone}),
+            neth: new THREE.MeshLambertMaterial({map:tex.neth})
+        };
+
+        const chunkSize = 16, chunks = new Map(), userMods = new Map();
+        let gameMode = 'survival', lastCX = NaN, lastCZ = NaN;
+
+        function getHeight(x, z) {
+            return Math.floor(Math.sin(x * 0.05) * Math.cos(z * 0.05) * 4 + Math.sin(x * 0.1 + 2) * Math.sin(z * 0.1 + 1) * 2);
+        }
+
+        function getBlockAt(x, y, z) {
+            x = Math.round(x); y = Math.round(y); z = Math.round(z);
+            const cx = Math.floor(x / chunkSize), cz = Math.floor(z / chunkSize), key = `${cx},${cz}`;
+            const mods = userMods.get(key);
+            if (mods) {
+                if (mods.broken.has(`${x},${y},${z}`)) return null;
+                if (mods.placed.some(p => p.x === x && p.y === y && p.z === z)) return 'grass';
+            }
+            const surfY = getHeight(x, z);
+            if (y === surfY) return 'grass';
+            if (y < surfY && y >= surfY - 2) return 'dirt';
+            if (y < surfY - 2 && y >= -17) return 'stone';
+            if (y === -18) return 'netherite';
+            return null;
+        }
+
+        function createChunk(cx, cz) {
+            const group = new THREE.Group();
+            const key = `${cx},${cz}`;
+            if (!userMods.has(key)) userMods.set(key, { broken: new Set(), placed: [] });
+            const mods = userMods.get(key);
+
+            const geom = new THREE.BoxGeometry(1, 1, 1);
+            const meshes = {
+                grass: new THREE.InstancedMesh(geom, mat.grass, chunkSize * chunkSize),
+                dirt: new THREE.InstancedMesh(geom, mat.dirt, chunkSize * chunkSize * 2),
+                stone: new THREE.InstancedMesh(geom, mat.stone, chunkSize * chunkSize * 25),
+                neth: new THREE.InstancedMesh(geom, mat.neth, chunkSize * chunkSize)
+            };
+            const indices = { grass: 0, dirt: 0, stone: 0, neth: 0 };
+            const matrix = new THREE.Matrix4();
+
+            for (let x = 0; x < chunkSize; x++) {
+                for (let z = 0; z < chunkSize; z++) {
+                    const wx = cx * chunkSize + x, wz = cz * chunkSize + z, surfY = getHeight(wx, wz);
+                    const add = (type, wy, idxName) => {
+                        if (mods.broken.has(`${wx},${wy},${wz}`)) { matrix.makeScale(0,0,0); }
+                        else { matrix.setPosition(wx, wy - 0.5, wz); }
+                        meshes[idxName].setMatrixAt(indices[idxName]++, matrix);
+                    };
+                    add('grass', surfY, 'grass');
+                    for (let d = 1; d <= 2; d++) add('dirt', surfY - d, 'dirt');
+                    for (let s = surfY - 3; s >= -17; s--) add('stone', s, 'stone');
+                    add('netherite', -18, 'neth');
+                }
+            }
+            mods.placed.forEach(p => {
+                const m = new THREE.Mesh(geom, mat.grass); m.position.set(p.x, p.y - 0.5, p.z); group.add(m);
+            });
+            Object.values(meshes).forEach(m => group.add(m));
+            group.userData = { isChunk: true, key }; scene.add(group); return group;
+        }
+
+        const char = new THREE.Group();
+        char.position.set(0, getHeight(0, 0) + 2, 0); scene.add(char);
+        camera.position.set(0, 1.6, 0); char.add(camera);
+
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        let pitch = 0, yaw = 0;
+        document.addEventListener('mousemove', e => {
+            if (document.pointerLockElement === document.body) {
+                yaw -= e.movementX * 0.002; pitch = Math.max(-1.5, Math.min(1.5, pitch - e.movementY * 0.002));
+                char.rotation.y = yaw; camera.rotation.x = pitch;
+            }
+        });
+
+        const raycaster = new THREE.Raycaster();
+        document.addEventListener('mousedown', e => {
+            if (document.pointerLockElement !== document.body) return;
+            raycaster.setFromCamera(new THREE.Vector2(0,0), camera);
+            const hits = raycaster.intersectObjects(Array.from(chunks.values()), true);
+            if (hits.length > 0) {
+                const hit = hits[0], obj = hit.object;
+                if (e.button === 0) { // Break
+                    const pos = new THREE.Vector3();
+                    if (obj instanceof THREE.InstancedMesh) {
+                        const m = new THREE.Matrix4(); obj.getMatrixAt(hit.instanceId, m); pos.setFromMatrixPosition(m);
+                    } else { pos.copy(obj.position); }
+                    const bx = Math.round(pos.x), by = Math.round(pos.y + 0.5), bz = Math.round(pos.z);
+                    if (Math.abs(bx) <= 2 && Math.abs(bz) <= 2) return;
+                    if (gameMode === 'survival' && obj.material === mat.neth) return;
+                    const mods = userMods.get(`${Math.floor(bx/chunkSize)},${Math.floor(bz/chunkSize)}`);
+                    if (obj instanceof THREE.InstancedMesh) {
+                        mods.broken.add(`${bx},${by},${bz}`);
+                        const m = new THREE.Matrix4(); m.makeTranslation(0,-1000,0); obj.setMatrixAt(hit.instanceId, m); obj.instanceMatrix.needsUpdate = true;
+                    } else {
+                        mods.placed = mods.placed.filter(p => !(p.x === bx && p.y === by && p.z === bz)); obj.parent.remove(obj);
+                    }
+                } else if (e.button === 2) { // Place
+                    const p = hit.point.clone().add(hit.face.normal.clone().multiplyScalar(0.5));
+                    const fx = Math.round(p.x), fy = Math.round(p.y), fz = Math.round(p.z);
+                    if (Math.abs(fx) <= 2 && Math.abs(fz) <= 2) return;
+                    if (getBlockAt(fx, fy, fz)) return;
+                    const key = `${Math.floor(fx/chunkSize)},${Math.floor(fz/chunkSize)}`;
+                    userMods.get(key).placed.push({x:fx, y:fy, z:fz});
+                    const nb = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), mat.grass); nb.position.set(fx, fy-0.5, fz); chunks.get(key).add(nb);
+                }
+            }
+        });
+
+        document.getElementById('survival-button').onclick = () => { gameMode='survival'; document.body.requestPointerLock(); };
+        document.getElementById('creative-button').onclick = () => { gameMode='creative'; document.body.requestPointerLock(); };
+        document.addEventListener('pointerlockchange', () => { document.getElementById('start-screen').style.display = document.pointerLockElement ? 'none' : 'flex'; });
+        document.addEventListener('contextmenu', e => e.preventDefault());
+
+        const clock = new THREE.Clock();
+        let velY = 0, grounded = false;
+
+        function update() {
+            const dt = Math.min(clock.getDelta(), 0.1);
+            const pCX = Math.floor(char.position.x / chunkSize), pCZ = Math.floor(char.position.z / chunkSize);
+            if (pCX !== lastCX || pCZ !== lastCZ) {
+                lastCX = pCX; lastCZ = pCZ;
+                for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+                    const key = `${pCX+x},${pCZ+z}`; if (!chunks.has(key)) chunks.set(key, createChunk(pCX+x, pCZ+z));
+                }
+                chunks.forEach((c, k) => {
+                    const [cx, cz] = k.split(',').map(Number);
+                    if (Math.abs(cx-pCX)>2 || Math.abs(cz-pCZ)>2) { scene.remove(c); c.children.forEach(m=>m.dispose&&m.dispose()); chunks.delete(k); }
+                });
+            }
+
+            const move = new THREE.Vector3(0,0,0);
+            if (keys['KeyW']) move.z -= 1; if (keys['KeyS']) move.z += 1;
+            if (keys['KeyA']) move.x -= 1; if (keys['KeyD']) move.x += 1;
+            if (move.length() > 0) {
+                move.normalize().applyQuaternion(char.quaternion);
+                const nextX = char.position.x + move.x * 8 * dt, nextZ = char.position.z + move.z * 8 * dt;
+                if (!getBlockAt(nextX + (move.x > 0 ? 0.3 : -0.3), char.position.y + 0.5, char.position.z)) char.position.x = nextX;
+                if (!getBlockAt(char.position.x, char.position.y + 0.5, nextZ + (move.z > 0 ? 0.3 : -0.3))) char.position.z = nextZ;
+            }
+
+            velY -= 30 * dt; char.position.y += velY * dt; grounded = false;
+            const bBelow = getBlockAt(char.position.x, char.position.y, char.position.z);
+            if (bBelow && velY <= 0) { char.position.y = Math.round(char.position.y); velY = 0; grounded = true; }
+            if (keys['Space'] && grounded) velY = 12;
+            if (char.position.y < -25) { char.position.set(0, getHeight(0,0)+2, 0); velY = 0; }
+            document.getElementById('coords').innerText = `X: ${char.position.x.toFixed(2)} Y: ${char.position.y.toFixed(2)} Z: ${char.position.z.toFixed(2)}`;
+        }
+
+        function animate() { requestAnimationFrame(animate); update(); renderer.render(scene, camera); }
+        window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+        animate();
+    </script>
+</body>
+</html>

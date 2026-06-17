@@ -1,0 +1,6 @@
+grass_bottom
+grass_top
+grass_side
+dirt
+stone
+netherite
